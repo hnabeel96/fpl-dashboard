@@ -29,7 +29,11 @@ jobs:
         with:
           python-version: "3.12"
 
+      # Code pushes only rebuild the site from the committed data, so they don't hit FPL.
+      # If FPL refuses a scheduled fetch, the site is still rebuilt from the last good data.
       - name: Fetch FPL data
+        if: github.event_name != 'push'
+        continue-on-error: true
         run: python pipeline/fetch.py
 
       - name: Score players and build dashboard data

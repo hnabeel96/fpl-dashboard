@@ -35,7 +35,11 @@ def write_json(path, obj):
 
 
 def main():
-    today = sys.argv[1] if len(sys.argv) > 1 else dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
+    # The snapshot is dated by when the raw data was fetched, so a rebuild from old data never
+    # files yesterday's numbers under today's date.
+    fetched = RAW / "fetched_at.txt"
+    stamp = fetched.read_text().strip() if fetched.exists() else dt.datetime.now(dt.timezone.utc).isoformat()
+    today = sys.argv[1] if len(sys.argv) > 1 else stamp[:10]
     bootstrap, fixtures, summaries = load("bootstrap.json"), load("fixtures.json"), load("element_summaries.json")
     players, runs, ease, ctx = scoring.score_players(bootstrap, summaries, fixtures)
     teams = {t["id"]: t for t in bootstrap["teams"]}
@@ -111,7 +115,7 @@ def main():
         {"id": t["id"], "name": t["name"], "short": t["short_name"], "code": t["code"],
          "ease": round(ease[t["id"]], 1), "run": runs[t["id"]]} for t in bootstrap["teams"]])
     write_json(SITE_DATA / "meta.json", {
-        "updated": dt.datetime.now(dt.timezone.utc).isoformat(timespec="minutes"),
+        "updated": stamp,
         "snapshot_date": today, "snapshots": len(list(SNAP.glob("*.csv"))), **ctx,
         "events": [{"id": e["id"], "deadline": e["deadline_time"], "finished": e["finished"]} for e in bootstrap["events"]],
     })

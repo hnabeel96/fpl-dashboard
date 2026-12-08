@@ -70,6 +70,7 @@ def main():
     (RAW / "bootstrap.json").write_text(dump(bootstrap))
     (RAW / "fixtures.json").write_text(dump(fixtures))
     (RAW / "element_summaries.json").write_text(dump(summaries))
+    (RAW / "fetched_at.txt").write_text(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()) + "\n")
 
 
 if __name__ == "__main__":
