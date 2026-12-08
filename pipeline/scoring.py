@@ -15,17 +15,17 @@ POSITIONS = {1: "GK", 2: "DEF", 3: "MID", 4: "FWD"}
 POSITION_WEIGHTS = {
     "GK":  {"attack": 0,  "finishing": 0,  "defence": 40, "form": 20, "minutes": 10, "fixtures": 20, "value": 10},
     "DEF": {"attack": 15, "finishing": 0,  "defence": 30, "form": 20, "minutes": 10, "fixtures": 15, "value": 10},
-    "MID": {"attack": 35, "finishing": 5,  "defence": 5,  "form": 25, "minutes": 10, "fixtures": 12, "value": 8},
-    "FWD": {"attack": 35, "finishing": 10, "defence": 0,  "form": 25, "minutes": 10, "fixtures": 12, "value": 8},
+    "MID": {"attack": 38, "finishing": 2,  "defence": 5,  "form": 25, "minutes": 10, "fixtures": 12, "value": 8},
+    "FWD": {"attack": 40, "finishing": 5,  "defence": 0,  "form": 25, "minutes": 10, "fixtures": 12, "value": 8},
 }
 
 # Inside each component: metric -> share, per position. "pct:" metrics are
 # percentiles within the position; "inv" means lower is better.
 COMPONENT_MIX = {
     "attack": {
-        "DEF": {"xgi90": 0.5, "ga90": 0.5},
-        "MID": {"xg90": 0.3, "xa90": 0.3, "ga90": 0.4},
-        "FWD": {"xg90": 0.45, "xa90": 0.2, "ga90": 0.35},
+        "DEF": {"xgi90": 0.75, "ga90": 0.25},
+        "MID": {"xg90": 0.4, "xa90": 0.4, "ga90": 0.2},
+        "FWD": {"xg90": 0.55, "xa90": 0.25, "ga90": 0.2},
     },
     "finishing": {
         "MID": {"g_conv": 0.5, "a_conv": 0.5},
@@ -66,7 +66,8 @@ METRIC_LABELS = {
 }
 
 COMPONENTS = {
-    "attack": "How much the player threatens: expected and actual goal involvement per 90 minutes.",
+    "attack": "How much the player threatens, per 90 minutes. Led by xG and xA (80%); actual goals + assists "
+              "count for only 20% so a lucky run can't carry the score.",
     "finishing": "Conversion: goals against xG and assists against xA. Shrunk toward 1.0 so a lucky "
                  "early chance doesn't dominate. High = clinical, but big overperformance can regress.",
     "defence": "Clean sheets, goals and xG conceded per 90, saves (GK) and defensive contribution "
