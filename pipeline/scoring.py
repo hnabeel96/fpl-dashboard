@@ -172,7 +172,7 @@ def score_players(bootstrap, summaries, fixtures):
     players = []
     for p in bootstrap["elements"]:
         pos = POSITIONS.get(p["element_type"])
-        if pos is None:  # e.g. managers in some seasons
+        if pos is None or p.get("removed"):  # managers in some seasons, players who left
             continue
         mins = f(p["minutes"])
         n90 = mins / 90 if mins else 0
@@ -211,6 +211,8 @@ def score_players(bootstrap, summaries, fixtures):
             "cost_change_start": p.get("cost_change_start", 0) / 10,
             "net_transfers_event": p.get("transfers_in_event", 0) - p.get("transfers_out_event", 0),
             "ep_next": f(p.get("ep_next")),
+            "pen": p.get("penalties_order"), "fk": p.get("direct_freekicks_order"),
+            "corners": p.get("corners_and_indirect_freekicks_order"),
             "recent": {"pts": r_pts, "mins": int(r_mins), "xgi": round(r_xgi, 2)},
             "metrics": {k: round(v, 3) for k, v in m.items()},
             "eligible": mins >= min_minutes,
