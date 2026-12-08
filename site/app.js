@@ -5,7 +5,7 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 const fmt = (v, d = 1) => (v == null || Number.isNaN(v) ? "–" : Number(v).toFixed(d));
 
 const S = { players: [], byId: {}, teams: {}, meta: {}, scoring: {}, trends: { dates: [], players: {} }, history: {},
-  sort: { k: "score", asc: false }, compare: [] };
+  sort: { k: "score", asc: false }, compare: [], view: [], viewById: {}, gw: null, win: null };
 const TIER_ICON = { redhot: "🔥", hot: "♨️", warm: "☀️", lukewarm: "🌤", meh: "🧊", unrated: "·" };
 const COMP_ORDER = ["attack", "finishing", "defence", "form", "minutes", "fixtures", "value"];
 const COMP_SHORT = { attack: "Attack", finishing: "Finishing", defence: "Defence", form: "Form", minutes: "Minutes", fixtures: "Fixtures", value: "Value" };
@@ -18,6 +18,7 @@ async function load() {
   Object.assign(S, { players, meta, scoring, trends });
   teams.forEach((t) => (S.teams[t.id] = t));
   players.forEach((p) => (S.byId[p.id] = p));
+  S.gw = await get("gw_stats.json").catch(() => null);
   get("history.json").then((h) => (S.history = h)).catch(() => {});
 }
 
@@ -44,6 +45,96 @@ function flags(p) {
   return s;
 }
 
+
+/* ---------- Gameweek window: rescoring for any GW range ---------- */
+// Mirrors pipeline/scoring.py, but on stats summed over the chosen gameweeks.
+// The full-season window uses the pipeline's own scores unchanged.
+function pctMap(entries) {
+  const items = [...entries].sort((a, b) => a[1] - b[1]), n = items.length, out = {};
+  for (let i = 0; i < n;) {
+    let j = i; while (j + 1 < n && items[j + 1][1] === items[i][1]) j++;
+    const pct = (100 * ((i + j) / 2 + 0.5)) / n;
+    for (let q = i; q <= j; q++) out[items[q][0]] = pct;
+    i = j + 1;
+  }
+  return out;
+}
+const tierFor = (heat) => (S.scoring.tiers.find((t) => heat >= t.min) || S.scoring.tiers[S.scoring.tiers.length - 1]).key;
+const lastGw = () => (S.gw ? S.gw.gws[S.gw.gws.length - 1] : S.meta.last_gw);
+const isSeason = (w) => !w || (w.from === 1 && w.to === lastGw());
+
+function computeWindow(from, to) {
+  const sc = S.scoring, G = S.gw, F = Object.fromEntries(G.fields.map((f, i) => [f, i]));
+  const i0 = G.gws.indexOf(from), i1 = G.gws.indexOf(to), n = i1 - i0 + 1;
+  const k = Math.min(sc.recent_gws, n), r0 = i1 - k + 1, prior = sc.conversion_prior;
+  const minMin = Math.max(Math.min(sc.min_minutes_base, 90 * n * 0.5), sc.min_minutes_share * 90 * n);
+  const zero = () => G.fields.map(() => 0);
+  const out = S.players.map((p) => {
+    const rows = G.players[String(p.id)] || [], t = zero(), r = zero();
+    for (let i = i0; i <= i1; i++) {
+      const row = rows[i]; if (!row) continue;
+      row.forEach((v, j) => { t[j] += v; if (i >= r0) r[j] += v; });
+    }
+    const T = (f) => t[F[f]], R = (f) => r[F[f]], n90 = T("mins") / 90, per90 = (v) => (n90 ? v / n90 : 0);
+    const metrics = {
+      xg90: per90(T("xg")), xa90: per90(T("xa")), xgi90: per90(T("xg") + T("xa")), ga90: per90(T("g") + T("a")),
+      g_conv: (T("g") + prior) / (T("xg") + prior), a_conv: (T("a") + prior) / (T("xa") + prior),
+      cs90: per90(T("cs")), gc90: per90(T("gc")), xgc90: per90(T("xgc")), saves90: per90(T("saves")), dc90: per90(T("dc")),
+      recent_ppg: R("pts") / k, fpl_form: R("pts") / k,
+      recent_xgi90: R("mins") >= 90 ? (R("xg") + R("xa")) / (R("mins") / 90) : 0,
+      pts_per_m: T("pts") / p.price, recent_pts_per_m: R("pts") / p.price,
+    };
+    return Object.assign({}, p, {
+      pts: T("pts"), g: T("g"), a: T("a"), xg: T("xg"), xa: T("xa"), mins: T("mins"), starts: T("starts"),
+      cs: T("cs"), gc: T("gc"), xgc: T("xgc"), saves: T("saves"), dc: T("dc"),
+      recent: { pts: R("pts"), mins: R("mins"), xgi: R("xg") + R("xa") }, metrics, eligible: T("mins") >= minMin,
+      _ss: Math.min(1, T("mins") / (90 * n)), _rs: Math.min(1, R("mins") / (90 * k)),
+    });
+  });
+  for (const pos of ["GK", "DEF", "MID", "FWD"]) {
+    const all = out.filter((p) => p.pos === pos), pool = all.filter((p) => p.eligible), w = sc.weights[pos];
+    const names = new Set(); Object.values(sc.mix).forEach((m) => Object.keys(m[pos] || {}).forEach((x) => names.add(x)));
+    const pcts = {};
+    names.forEach((nm) => (pcts[nm] = pctMap(pool.map((p) => [p.id, sc.lower_is_better.includes(nm) ? -p.metrics[nm] : p.metrics[nm]]))));
+    all.forEach((p) => {
+      const comps = {};
+      for (const [c, mix] of Object.entries(sc.mix)) if (mix[pos]) comps[c] = Object.entries(mix[pos]).reduce((s, [nm, sh]) => s + sh * (pcts[nm][p.id] || 0), 0);
+      comps.minutes = 100 * (0.4 * p._ss + 0.6 * p._rs);
+      comps.fixtures = team(p.team).ease;
+      const tw = Object.values(w).reduce((a, b) => a + b, 0);
+      p.composite = Object.keys(w).reduce((s, c) => s + w[c] * (comps[c] || 0), 0) / tw;
+      p.score = p.composite * p.avail;
+      p.components = Object.fromEntries(Object.entries(comps).filter(([c]) => w[c]));
+      p.pct = Object.fromEntries([...names].filter((nm) => pcts[nm][p.id] != null).map((nm) => [nm, pcts[nm][p.id]]));
+    });
+    const heat = pctMap(pool.map((p) => [p.id, p.score]));
+    all.forEach((p) => { p.heat = p.eligible ? heat[p.id] : null; p.tier = p.eligible ? tierFor(p.heat) : "unrated"; });
+  }
+  return out;
+}
+
+function gwDate(gw) {
+  const e = (S.meta.events || []).find((x) => x.id === gw);
+  return e ? new Date(e.deadline).toLocaleDateString(undefined, { day: "numeric", month: "short" }) : "";
+}
+
+function setWindow(from, to) {
+  if (!S.gw) { S.view = S.players; S.win = null; }
+  else {
+    const L = lastGw();
+    from = Math.max(1, Math.min(from, L)); to = Math.max(from, Math.min(to, L));
+    S.win = { from, to };
+    S.view = isSeason(S.win) ? S.players : computeWindow(from, to);
+    $("#w-from").value = from; $("#w-to").value = to;
+    const n = to - from + 1, key = isSeason(S.win) ? "all" : String(n);
+    $$("#w-presets button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.n === key && to === L)));
+    $("#w-label").textContent = `GW${from}–${to} · ${gwDate(from)} to ${gwDate(to)} deadlines · ${n} gameweek${n === 1 ? "" : "s"}` +
+      (isSeason(S.win) ? "" : " · scores recalculated for this window (fixtures and availability stay current)");
+  }
+  S.viewById = Object.fromEntries(S.view.map((p) => [p.id, p]));
+  renderHotlist(); renderBoard(); renderCompare();
+}
+
 /* ---------- Heat board ---------- */
 function filtered() {
   const q = $("#f-search").value.trim().toLowerCase();
@@ -51,7 +142,7 @@ function filtered() {
   const maxP = parseFloat($("#f-price").value) || 99;
   const tier = $("#f-tier").value, tm = $("#f-team").value;
   const rated = $("#f-rated").checked, fit = $("#f-fit").checked;
-  return S.players.filter((p) =>
+  return S.view.filter((p) =>
     (!pos || p.pos === pos) && p.price <= maxP && (!tier || p.tier === tier) && (!tm || p.team == tm) &&
     (!rated || p.tier !== "unrated") && (!fit || p.status === "a") &&
     (!q || p.name.toLowerCase().includes(q) || p.full_name.toLowerCase().includes(q) || team(p.team).name.toLowerCase().includes(q)));
@@ -88,7 +179,7 @@ function renderBoard() {
 
 function renderHotlist() {
   const card = (pos, title) => {
-    const top = S.players.filter((p) => p.pos === pos && p.tier !== "unrated").sort((a, b) => b.score - a.score).slice(0, 5);
+    const top = S.view.filter((p) => p.pos === pos && p.tier !== "unrated").sort((a, b) => b.score - a.score).slice(0, 5);
     return `<div class="card"><h3>${title}</h3>${top.map((p) => `<div class="hot-row" data-id="${p.id}">
       <span><span class="nm">${esc(p.name)}</span> <span class="muted">${team(p.team).short} £${fmt(p.price)}</span></span>
       <span>${TIER_ICON[p.tier]} <b>${fmt(p.score, 0)}</b></span></div>`).join("")}</div>`;
@@ -126,7 +217,7 @@ function gwBars(hist) {
 }
 
 function openPlayer(id) {
-  const p = S.byId[id]; if (!p) return;
+  const p = S.viewById[id]; if (!p) return;
   const w = S.scoring.weights[p.pos], mix = S.scoring.mix, labels = S.scoring.metric_labels;
   const tr = S.trends.players[String(id)] || { price: [], own: [], heat: [] };
   const comps = COMP_ORDER.filter((c) => w[c]).map((c) => `<div class="comp"><span>${COMP_SHORT[c]}</span>
@@ -142,14 +233,14 @@ function openPlayer(id) {
     <div class="kpis">
       <div class="kpi"><b>${fmt(p.score, 0)}</b><span>Heat score</span></div>
       <div class="kpi"><b>${p.heat == null ? "–" : fmt(p.heat, 0)}</b><span>Heat percentile (${p.pos})</span></div>
-      <div class="kpi"><b>${p.pts}</b><span>Season points</span></div>
+      <div class="kpi"><b>${p.pts}</b><span>${isSeason(S.win) ? "Season points" : "Points in window"}</span></div>
       <div class="kpi"><b>${fmt(p.form)}</b><span>Form</span></div>
       <div class="kpi"><b>${p.g} / ${fmt(p.xg)}</b><span>Goals / xG</span></div>
       <div class="kpi"><b>${p.a} / ${fmt(p.xa)}</b><span>Assists / xA</span></div>
       <div class="kpi"><b>${p.mins}</b><span>Minutes (${p.starts} starts)</span></div>
       <div class="kpi"><b>${p.pos === "GK" || p.pos === "DEF" ? `${p.cs} / ${p.gc}` : p.bonus}</b><span>${p.pos === "GK" || p.pos === "DEF" ? "Clean sheets / conceded" : "Bonus points"}</span></div>
     </div>
-    <h4>Score breakdown</h4>${comps}
+    <h4>Score breakdown${isSeason(S.win) ? " · season" : ` · GW${S.win.from}–${S.win.to}`}</h4>${comps}
     <p class="muted" style="font-size:12px">Blend ${fmt(p.composite, 1)} × availability ${fmt(p.avail, 2)} (${p.chance}% chance of playing) = <b>${fmt(p.score, 1)}</b>.</p>
     <h4>Underlying numbers</h4><table class="metrics"><tbody>${metricRows}</tbody></table>
     <h4>Last gameweeks</h4>${gwBars(S.history[String(id)])}
@@ -207,7 +298,7 @@ function renderMovers() {
 /* ---------- Compare ---------- */
 function renderCompare() {
   const cols = ["var(--s1)", "var(--s2)", "var(--s3)"];
-  const ps = S.compare.map((id) => S.byId[id]).filter(Boolean);
+  const ps = S.compare.map((id) => S.viewById[id]).filter(Boolean);
   $("#c-chips").innerHTML = ps.map((p, i) => `<span class="chip"><span class="sw" style="background:${cols[i]}"></span>${esc(p.name)}<button data-rm="${p.id}" aria-label="Remove">×</button></span>`).join("");
   if (!ps.length) { $("#compare-out").innerHTML = `<p class="muted">Add up to three players. Tip: open a player from the Heat board and press “Add to compare”.</p>`; return; }
   const bars = COMP_ORDER.map((c) => `<div class="row"><span>${COMP_SHORT[c]}</span><div class="bars">${ps.map((p, i) => {
@@ -243,6 +334,7 @@ function renderFormula() {
     <li>Stats are blended into seven components, then the components are blended with the position's weights below.</li>
     <li>Availability multiplies the blend by ${sc.availability_floor} + ${(1 - sc.availability_floor).toFixed(1)} × chance of playing, so a fit player keeps 100% and a ruled-out player keeps ${Math.round(sc.availability_floor * 100)}%.</li>
     <li>Conversion is shrunk: (G + ${sc.conversion_prior}) ÷ (xG + ${sc.conversion_prior}), likewise for assists, so one lucky goal doesn't make someone “clinical”.</li>
+    <li>The <b>Gameweeks</b> filter re-runs the same formula in your browser on stats from only the chosen gameweeks. Form then means the last ${sc.recent_gws} gameweeks of that window, and FPL's own 30-day form is swapped for points per gameweek. Fixtures and availability always stay current.</li>
   </ol></div>
   <h3>Tiers</h3><div class="box"><table>${tiers}</table></div>
   <h3>Weights by position</h3><div class="box">${wt}</div>
@@ -299,7 +391,19 @@ function init() {
     tip.style.left = x + "px"; tip.style.top = e.clientY + 14 + "px";
   });
 
-  renderHotlist(); renderBoard(); renderFixtures(); renderMovers(); renderCompare(); renderFormula();
+  if (S.gw) {
+    const opts = S.gw.gws.map((g) => `<option value="${g}">GW${g} · ${gwDate(g)}</option>`).join("");
+    $("#w-from").innerHTML = opts; $("#w-to").innerHTML = opts;
+    $("#w-presets").addEventListener("click", (e) => {
+      const btn = e.target.closest("button"); if (!btn) return;
+      const L = lastGw(), n = btn.dataset.n;
+      setWindow(n === "all" ? 1 : L - Number(n) + 1, L);
+    });
+    $("#w-from").addEventListener("change", () => setWindow(+$("#w-from").value, Math.max(+$("#w-from").value, +$("#w-to").value)));
+    $("#w-to").addEventListener("change", () => setWindow(Math.min(+$("#w-from").value, +$("#w-to").value), +$("#w-to").value));
+  } else $("#window").hidden = true;
+  setWindow(1, lastGw());
+  renderFixtures(); renderMovers(); renderFormula();
   const h = location.hash.slice(1); if (["board", "fixtures", "movers", "compare", "formula"].includes(h)) showTab(h);
 }
 

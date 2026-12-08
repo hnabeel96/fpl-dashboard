@@ -23,6 +23,16 @@
 </header>
 
 <main>
+  <div id="window" class="window">
+    <span class="wl">Gameweeks</span>
+    <div class="seg" id="w-presets">
+      <button data-n="all">Season</button><button data-n="3">Last 3</button>
+      <button data-n="5">Last 5</button><button data-n="8">Last 8</button>
+    </div>
+    <label class="ctl">From <select id="w-from"></select></label>
+    <label class="ctl">to <select id="w-to"></select></label>
+    <span id="w-label" class="muted wlabel"></span>
+  </div>
   <section id="tab-board" class="tab">
     <div id="hotlist" class="hotlist"></div>
     <div class="filters">

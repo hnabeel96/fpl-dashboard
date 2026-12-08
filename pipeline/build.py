@@ -86,6 +86,25 @@ def main():
                       "bonus": h.get("bonus")} for h in rows_[-8:]]
     write_json(SITE_DATA / "history.json", hist)
 
+    # 3b. Per-gameweek stat matrix for the dashboard's gameweek range filter.
+    #     players[id][i] = GW_FIELDS for gameweek gws[i] (doubles summed, blanks zero).
+    gw_fields = ["mins", "pts", "g", "a", "xg", "xa", "cs", "gc", "xgc", "saves", "dc", "starts"]
+    src = ["minutes", "total_points", "goals_scored", "assists", "expected_goals", "expected_assists",
+           "clean_sheets", "goals_conceded", "expected_goals_conceded", "saves", "defensive_contribution", "starts"]
+    gws = list(range(1, ctx["last_gw"] + 1))
+    idx = {gw: i for i, gw in enumerate(gws)}
+    matrix = {}
+    for pid, rows_ in summaries.items():
+        m = [[0.0] * len(gw_fields) for _ in gws]
+        for h in rows_:
+            i = idx.get(h.get("round"))
+            if i is None:
+                continue
+            for j, k in enumerate(src):
+                m[i][j] += scoring.f(h.get(k))
+        matrix[pid] = [[round(v, 2) if isinstance(v, float) and v % 1 else int(v) for v in row] for row in m]
+    write_json(SITE_DATA / "gw_stats.json", {"fields": gw_fields, "gws": gws, "players": matrix})
+
     # 4. Players, teams, fixtures, scoring config
     write_json(SITE_DATA / "players.json", players)
     write_json(SITE_DATA / "teams.json", [
@@ -102,7 +121,7 @@ def main():
         "tiers": scoring.TIERS, "conversion_prior": scoring.CONVERSION_PRIOR,
         "availability_floor": scoring.AVAILABILITY_FLOOR, "fixture_horizon": scoring.FIXTURE_HORIZON,
         "recent_gws": scoring.RECENT_GWS, "min_minutes": ctx["min_minutes"],
-        "min_minutes_share": scoring.MIN_MINUTES_SHARE,
+        "min_minutes_share": scoring.MIN_MINUTES_SHARE, "min_minutes_base": scoring.MIN_MINUTES,
     })
     rated = [p for p in players if p["tier"] != "unrated"]
     print(f"{today}: {len(players)} players, {len(rated)} rated, next GW {ctx['next_gw']}")

@@ -132,3 +132,6 @@ svg text { fill: var(--text-secondary); font-size: 10px; }
 .formula td.n, .formula th.n { text-align: right; }
 .tip { position: fixed; z-index: 40; pointer-events: none; background: var(--surface-1); color: var(--text-primary); border: 1px solid var(--border); border-radius: 8px; padding: 6px 9px; font-size: 12px; box-shadow: 0 4px 14px rgba(0,0,0,.15); max-width: 260px; }
 @media (max-width: 700px) { main { padding: 10px; } .kpis { grid-template-columns: repeat(2, 1fr); } .top { padding: 10px; gap: 8px; } }
+.window { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; background: var(--surface-1); border: 1px solid var(--border); border-radius: 12px; padding: 10px 14px; margin-bottom: 12px; }
+.window .wl { font-weight: 600; }
+.wlabel { font-size: 12px; }
